@@ -126,11 +126,18 @@ enum Command {
     ///   busy    runs that skipped a repo another driftr held; the next hook catches up
     ///   errors  runs that hit an error (the hook still never fails the tool call)
     ///   p50 ms  median run time; p95 ms, the slowest 5%
+    ///
+    /// With --repos, one row per repo, most visited first: hook visits and what they
+    /// caught, swept, settled fast or skipped busy, then how often each read command
+    /// ran there (log, diff, show, restore; a restore preview counts as a diff).
     #[command(verbatim_doc_comment)]
     Report {
         /// Only runs from the last N hours
         #[arg(long)]
         hours: Option<u64>,
+        /// One row per repo: what was captured there, and what was read back
+        #[arg(long)]
+        repos: bool,
     },
     /// Claude Code hook: reads the hook JSON on stdin and snapshots in opted-in repos
     Hook,
@@ -170,16 +177,19 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command, fmt: Format) -> Result<ExitCode> {
-    if let Command::Report { hours } = command {
-        let since = hours.map_or(0, |h| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs())
-                .saturating_sub(h * 3600)
-        });
-        let rows = report::summarize(&usage::read()?, since);
-        fmt.rows_or_table(&rows, report::render)?;
-        return Ok(found(!rows.is_empty()));
+    if let Command::Report { hours, repos } = command {
+        let since = hours.map_or(0, |h| now().saturating_sub(h * 3600));
+        let records = usage::read()?;
+        let any = if repos {
+            let rows = report::summarize_repos(&records, since);
+            fmt.rows_or_table(&rows, report::render_repos)?;
+            !rows.is_empty()
+        } else {
+            let rows = report::summarize(&records, since);
+            fmt.rows_or_table(&rows, report::render)?;
+            !rows.is_empty()
+        };
+        return Ok(found(any));
     }
     if let Command::Init = command {
         let (repo, created) = Repo::init_dir(Path::new("."))?;
@@ -235,15 +245,18 @@ fn run(command: Command, fmt: Format) -> Result<ExitCode> {
         }
         Command::Log { path, session } => {
             let entries = repo.log(path.as_deref(), session.as_deref())?;
+            log_read(&repo, "log", false);
             fmt.rows(&entries, |e| format!("{}\t{}\t{}", e.id, e.time, e.subject))?;
             return Ok(found(!entries.is_empty()));
         }
         Command::Diff { id, path } => {
             let diff = repo.diff(&id, path.as_deref())?;
+            log_read(&repo, "diff", false);
             fmt.one(&json!({ "diff": diff }), |_| non_empty(&diff))?;
         }
         Command::Show { id, path } => {
             let content = repo.show(&id, &path)?;
+            log_read(&repo, "show", false);
             fmt.one(
                 &json!({ "id": id, "path": path, "content": content }),
                 |_| Some(content.clone()),
@@ -252,10 +265,12 @@ fn run(command: Command, fmt: Format) -> Result<ExitCode> {
         Command::Restore { path, at, dry_run } => {
             if dry_run {
                 let diff = repo.preview_restore(&at, &path)?;
+                log_read(&repo, "restore", true);
                 fmt.one(&json!({ "diff": diff }), |_| non_empty(&diff))?;
             } else {
                 let before = repo.last()?;
                 let safety = repo.restore(&at, &path)?;
+                log_read(&repo, "restore", false);
                 // Unchanged since the last snapshot means that snapshot already holds it.
                 let undo = safety.clone().or(before).map(|id| id[..7].to_string());
                 let value = json!({ "restored": path, "from": at, "safety": safety, "undo": undo });
@@ -308,6 +323,27 @@ fn run(command: Command, fmt: Format) -> Result<ExitCode> {
         Command::Hook => unreachable!("handled before opening a repo"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Logs a read for `driftr report --repos`: how often history is actually used. Best
+/// effort, since a usage log must never fail the command.
+fn log_read(repo: &Repo, command: &str, dry_run: bool) {
+    let mut record = json!({
+        "time": now(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "command": command,
+        "repo": repo.top().display().to_string(),
+    });
+    if dry_run {
+        record["dry_run"] = json!(true);
+    }
+    let _ = usage::append(&record);
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// grep's convention for queries: 1 means "nothing".
@@ -367,11 +403,8 @@ fn run_hook(start: Instant, show_profile: bool) -> ExitCode {
         Ok(outcome)
     })();
     let profile = profile::summary(start.elapsed());
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     let mut record =
-        json!({ "time": time, "version": env!("CARGO_PKG_VERSION"), "profile": profile });
+        json!({ "time": now(), "version": env!("CARGO_PKG_VERSION"), "profile": profile });
     match &result {
         Ok(outcome) => {
             record["event"] = json!(outcome.event);
