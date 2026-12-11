@@ -177,3 +177,39 @@ fn hook_is_silent_and_never_fails() {
     assert_eq!((bad.code, bad.stdout.as_str()), (0, ""));
     assert!(bad.stderr.contains("driftr hook:"));
 }
+
+#[test]
+fn report_repos_counts_reads_back_from_history() {
+    let tmp = repo();
+    let dir = tmp.path();
+    driftr(dir, &["snapshot"]);
+    write(dir, "README.md", "v2\n");
+    driftr(dir, &["snapshot"]);
+    driftr(dir, &["log"]);
+    driftr(dir, &["show", "@~1", "README.md"]);
+    driftr(dir, &["diff", "@~1", "README.md"]);
+    driftr(dir, &["restore", "README.md", "--at", "@~1", "--dry-run"]);
+    driftr(dir, &["restore", "README.md", "--at", "@~1"]);
+    assert_eq!(driftr(dir, &["show", "nope", "README.md"]).code, 2);
+
+    let rows: Vec<Value> =
+        serde_json::from_str(&driftr(dir, &["report", "--repos", "-j"]).stdout).unwrap();
+    assert_eq!(rows.len(), 1);
+    let r = &rows[0];
+    assert!(
+        r["repo"]
+            .as_str()
+            .unwrap()
+            .ends_with(dir.file_name().unwrap().to_str().unwrap())
+    );
+    assert_eq!(
+        [&r["log"], &r["show"], &r["diff"], &r["restore"]],
+        [1, 1, 2, 1],
+        "a failed read isn't a use; a restore preview counts as a diff"
+    );
+    assert_eq!(
+        driftr(dir, &["report", "-j"]).stdout.trim(),
+        "[]",
+        "reads aren't hook runs"
+    );
+}

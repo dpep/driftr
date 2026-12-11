@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `driftr report --repos`: one row per repo, setting what hooks captured there against how often `log`, `diff`, `show` and `restore` read it back. Those commands are now logged to the usage log (`hooks.jsonl`) when they succeed.
+
 ## 0.2.0 — 2026-11-18
 
 First public release.

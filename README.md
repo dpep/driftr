@@ -42,7 +42,7 @@ driftr show <id> <path>                   # a file as it was in that snapshot
 driftr restore <path> --at <id> [--dry-run]   # undoable: snapshots before and after
 driftr watch [--idle 30] [--max 300]      # poll; snapshot when the tree settles
 driftr gc [--dry-run]                     # rewrite history to the current scope
-driftr report [--hours N]                 # what each hook costs and catches
+driftr report [--hours N] [--repos]       # what each hook costs and catches; per repo, what was read back
 ```
 
 Wherever a snapshot id is taken, `@` means the latest and `@~N` the Nth before it. Given a path, they count that path's own versions: `driftr diff @~1 notes/plan.md` compares with the previous version of `plan.md`, however many other snapshots came between.
@@ -105,6 +105,8 @@ Opted-in git repos are registered as symlinks in `~/.local/share/driftr/repos/` 
 Hooks are cheap when nothing changed, which is most of the time. driftr finds the repo without running git and compares a stat fingerprint of the in-scope files with the one saved at the last snapshot, so a no-op hook spawns no git at all. Only a real change pays for a snapshot. Concurrent sessions are serialized by a per-repo lock; a hook waits at most 3s, then skips (the next hook catches up).
 
 Each event is appended to `<git dir>/driftr/events.jsonl`, and every hook run, with its timings and outcome, to `~/.local/share/driftr/hooks.jsonl` (capped). `driftr report` summarizes it per event and tool: runs, how many caught a change, how many the fast path settled, busy skips, errors, and p50/p95 latency.
+
+Successful `log`, `diff`, `show` and `restore` runs are logged there too. `driftr report --repos` sets them against what the hooks captured, one row per repo: hook visits, caught, swept, fast and busy, then how often each read ran. A repo that captures a lot and is never read back is paying for insurance it hasn't used yet, which is worth knowing when deciding where to opt in.
 
 ## Development
 
